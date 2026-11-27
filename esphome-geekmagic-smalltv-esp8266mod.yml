@@ -1,0 +1,487 @@
+substitutions:
+  setup_ap_name: SmallTV Setup
+  weather_entity: weather.forecast_home
+
+esphome:
+  name: geek-magic-ultra
+  friendly_name: GeekMagic SmallTV
+
+esp8266:
+  board: esp12e
+  restore_from_flash: true
+
+logger:
+  level: INFO
+  initial_level: WARN
+  logs:
+    smalltv: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  ap:
+    ssid: ${setup_ap_name}
+    password: !secret setup_ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 2
+  local: true
+  log: false
+  ota: false
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption:
+
+time:
+  - platform: homeassistant
+    id: home_time
+    update_interval: 15min
+    on_time_sync:
+      - script.execute: refresh_forecast
+    on_time:
+      - seconds: 2
+        minutes: 0
+        hours: 0
+        then:
+          - script.execute: refresh_forecast
+
+globals:
+  - id: active_screen
+    type: int8_t
+    initial_value: '-1'
+  - id: current_dirty
+    type: bool
+    initial_value: 'true'
+  - id: forecast_dirty
+    type: bool
+    initial_value: 'true'
+  - id: forecast_dates
+    type: std::array<uint32_t, 2>
+  - id: forecast_conditions
+    type: std::array<std::array<char, 16>, 2>
+  - id: forecast_temperatures
+    type: std::array<std::array<float, 2>, 2>
+
+script:
+  - id: refresh_forecast
+    then:
+      # Home Assistant subscribes to device actions shortly after time sync on boot.
+      - delay: 3s
+      - if:
+          condition:
+            api.connected:
+              state_subscription_only: true
+          then:
+            - homeassistant.action:
+                action: weather.get_forecasts
+                data:
+                  entity_id: ${weather_entity}
+                  type: daily
+                capture_response: true
+                # Compare calendar dates in HA's timezone, not the UTC date in the forecast.
+                response_template: >-
+                  {% set tomorrow = now().date() + timedelta(days=1) %}
+                  {% set last_day = tomorrow + timedelta(days=1) %}
+                  {% set result = namespace(days=[]) %}
+                  {% for item in response['${weather_entity}']['forecast'] %}
+                    {% set date = as_local(as_datetime(item.datetime)).date() %}
+                    {% if tomorrow <= date <= last_day %}
+                      {% set result.days = result.days + [{
+                        'date': date.strftime('%Y%m%d') | int,
+                        'condition': item.condition | default(''),
+                        'high': item.temperature | default(none),
+                        'low': item.templow | default(none)
+                      }] %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ result.days }}
+                on_success:
+                  - lambda: |-
+                      auto &dates = id(forecast_dates);
+                      auto &conditions = id(forecast_conditions);
+                      auto &temperatures = id(forecast_temperatures);
+                      dates.fill(0);
+                      size_t i = 0;
+                      for (JsonObjectConst day : response["response"].as<JsonArrayConst>()) {
+                        if (i == dates.size())
+                          break;
+                        dates[i] = day["date"].as<uint32_t>();
+                        snprintf(conditions[i].data(), conditions[i].size(), "%s", day["condition"] | "");
+                        temperatures[i] = {day["high"] | NAN, day["low"] | NAN};
+                        ++i;
+                      }
+                      id(forecast_dirty) = true;
+                      ESP_LOGI("smalltv", "Received %u forecast days from Home Assistant", unsigned(i));
+
+switch:
+  - platform: template
+    id: current_enabled
+    name: Current Weather Screen
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: clock_enabled
+    name: Clock Screen
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: forecast_enabled
+    name: Forecast Screen
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+number:
+  - platform: template
+    id: current_duration
+    name: Current Weather Duration
+    unit_of_measurement: s
+    mode: box
+    min_value: 1
+    max_value: 120
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 7
+  - platform: template
+    id: clock_duration
+    name: Clock Duration
+    unit_of_measurement: s
+    mode: box
+    min_value: 1
+    max_value: 120
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 7
+  - platform: template
+    id: forecast_duration
+    name: Forecast Duration
+    unit_of_measurement: s
+    mode: box
+    min_value: 1
+    max_value: 120
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 7
+
+interval:
+  - interval: 200ms
+    then:
+      - lambda: |-
+          const bool enabled[] = {id(current_enabled).state, id(clock_enabled).state, id(forecast_enabled).state};
+          const float duration[] = {id(current_duration).state, id(clock_duration).state, id(forecast_duration).state};
+          constexpr int count = sizeof(enabled) / sizeof(enabled[0]);
+          static uint32_t since = 0;
+          static uint32_t clock_stamp = 0;
+          static bool first_frame = true;
+          const uint32_t now = millis();
+          const int active = id(active_screen);
+          int next = active;
+          if (active < 0 || !enabled[active] || now - since >= duration[active] * 1000) {
+            next = -1;
+            for (int step = 1; step <= count; ++step) {
+              const int candidate = (active + step) % count;
+              if (enabled[candidate]) {
+                next = candidate;
+                break;
+              }
+            }
+            since = now;
+          }
+
+          bool redraw = first_frame || next != active;
+          first_frame = false;
+          id(active_screen) = next;
+          if (next == 0) {
+            redraw |= id(current_dirty);
+            id(current_dirty) = false;
+          } else if (next == 1 || next == 2) {
+            const auto local = id(home_time).now();
+            // Clock redraws at minute boundaries; forecast redraws when the local date changes.
+            const uint32_t stamp = !local.is_valid() ? 0 : next == 1
+                ? local.day_of_year * 1440 + local.hour * 60 + local.minute
+                : local.day_of_year;
+            redraw |= stamp != clock_stamp;
+            clock_stamp = stamp;
+            if (next == 2) {
+              redraw |= id(forecast_dirty);
+              id(forecast_dirty) = false;
+            }
+          }
+          if (redraw)
+            id(disp).update();
+
+sensor:
+  - platform: homeassistant
+    id: outdoor_temperature
+    entity_id: ${weather_entity}
+    attribute: temperature
+    internal: true
+    on_value:
+      - lambda: id(current_dirty) = true;
+  - platform: homeassistant
+    id: outdoor_humidity
+    entity_id: ${weather_entity}
+    attribute: humidity
+    internal: true
+    on_value:
+      - lambda: id(current_dirty) = true;
+  - platform: uptime
+    name: Uptime
+    update_interval: 60s
+
+text_sensor:
+  - platform: homeassistant
+    id: weather_condition
+    entity_id: ${weather_entity}
+    internal: true
+    on_value:
+      - lambda: id(current_dirty) = true;
+  - platform: homeassistant
+    id: weather_location
+    entity_id: ${weather_entity}
+    attribute: friendly_name
+    internal: true
+    on_value:
+      - lambda: id(current_dirty) = true;
+  - platform: homeassistant
+    id: outdoor_temperature_unit
+    entity_id: ${weather_entity}
+    attribute: temperature_unit
+    internal: true
+    on_value:
+      - lambda: |-
+          id(current_dirty) = true;
+          id(forecast_dirty) = true;
+  - platform: wifi_info
+    ip_address:
+      id: wifi_ip
+      name: IP Address
+
+button:
+  - platform: restart
+    name: Restart
+
+spi:
+  clk_pin: GPIO14
+  mosi_pin: GPIO13
+  interface: hardware
+  id: spihwd
+
+output:
+  - platform: esp8266_pwm
+    pin: GPIO05
+    frequency: 1000 Hz
+    id: pwm_output
+    inverted: true
+
+light:
+  - platform: monochromatic
+    output: pwm_output
+    id: backlight
+    name: Backlight
+    default_transition_length: 1s
+    restore_mode: ALWAYS_ON
+
+font:
+  - file: "gfonts://Roboto"
+    id: temperature_font
+    size: 64
+    glyphs: "0123456789-°C"
+  - file: "gfonts://Roboto"
+    id: weather_font
+    size: 23
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: clock_font
+    size: 90
+    glyphsets: []
+    glyphs: "0123456789:-"
+  # Embed only the weather glyphs used by the display.
+  - file: "https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf"
+    id: weather_icon_font
+    size: 52
+    glyphsets: []
+    glyphs:
+      - "\U000F0594" # weather-night
+      - "\U000F0590" # weather-cloudy
+      - "\U000F0591" # weather-fog
+      - "\U000F0592" # weather-hail
+      - "\U000F0593" # weather-lightning
+      - "\U000F067E" # weather-lightning-rainy
+      - "\U000F0595" # weather-partly-cloudy
+      - "\U000F0596" # weather-pouring
+      - "\U000F0597" # weather-rainy
+      - "\U000F0598" # weather-snowy
+      - "\U000F067F" # weather-snowy-rainy
+      - "\U000F0599" # weather-sunny
+      - "\U000F059D" # weather-windy
+      - "\U000F059E" # weather-windy-variant
+      - "\U000F002A" # alert-outline
+      - "\U000F0625" # help-circle-outline
+
+display:
+  - platform: mipi_spi
+    id: disp
+    model: ST7789V
+    spi_id: spihwd
+    dimensions:
+      height: 240
+      width: 240
+      offset_height: 0
+      offset_width: 0
+    dc_pin: GPIO00
+    reset_pin: GPIO02
+    buffer_size: 12.5%
+    invert_colors: true
+    color_depth: 8
+    color_order: BGR
+    spi_mode: mode3
+    data_rate: 40000000
+    rotation: 0°
+    auto_clear_enabled: true
+    update_interval: never
+    lambda: |-
+      const int screen = id(active_screen);
+      if (screen < 0)
+        return;
+
+      const Color accent(80, 220, 255);
+      const Color muted(160, 185, 205);
+      const Color white = Color::WHITE;
+      if (screen == 1) {
+        const auto time = id(home_time).now();
+        if (!time.is_valid()) {
+          it.print(120, 70, id(clock_font), white, TextAlign::TOP_CENTER, "--:--");
+          it.print(120, 164, id(weather_font), muted, TextAlign::TOP_CENTER, "Esperando hora");
+          return;
+        }
+        static constexpr const char *weekdays[] = {
+          "Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"
+        };
+        it.printf(120, 70, id(clock_font), white, TextAlign::TOP_CENTER, "%02u:%02u",
+                  unsigned(time.hour), unsigned(time.minute));
+        it.printf(120, 164, id(weather_font), muted, TextAlign::TOP_CENTER, "%s %02u/%02u",
+                  weekdays[time.day_of_week - 1], unsigned(time.day_of_month), unsigned(time.month));
+        return;
+      }
+
+      const auto &unit = id(outdoor_temperature_unit).state;
+      const auto in_celsius = [&unit](float value) {
+        return unit == "°C" ? value : unit == "°F" ? (value - 32.0f) / 1.8f : NAN;
+      };
+
+      struct Condition {
+        const char *state;
+        const char *label;
+        const char *icon;
+      };
+      static constexpr Condition conditions[] = {
+        {"clear-night", "Noche despejada", "\U000F0594"},
+        {"cloudy", "Nublado", "\U000F0590"},
+        {"fog", "Niebla", "\U000F0591"},
+        {"hail", "Granizo", "\U000F0592"},
+        {"lightning", "Tormenta", "\U000F0593"},
+        {"lightning-rainy", "Tormenta con lluvia", "\U000F067E"},
+        {"partlycloudy", "Nubes y claros", "\U000F0595"},
+        {"pouring", "Lluvia intensa", "\U000F0596"},
+        {"rainy", "Lluvia", "\U000F0597"},
+        {"snowy", "Nieve", "\U000F0598"},
+        {"snowy-rainy", "Aguanieve", "\U000F067F"},
+        {"sunny", "Soleado", "\U000F0599"},
+        {"windy", "Viento", "\U000F059D"},
+        {"windy-variant", "Nubes y viento", "\U000F059E"},
+        {"exceptional", "Tiempo excepcional", "\U000F002A"},
+      };
+
+      static constexpr Condition unknown{"", "Sin datos del tiempo", "\U000F0625"};
+      const auto lookup = [](std::string_view state) -> const Condition & {
+        for (const auto &entry : conditions) {
+          if (state == entry.state)
+            return entry;
+        }
+        return unknown;
+      };
+
+      if (screen == 0) {
+        const auto &location = id(weather_location).state;
+        const auto &weather = lookup(id(weather_condition).state);
+        const char *title = location.empty() || location == "unknown" || location == "unavailable"
+            ? "Tiempo" : location.c_str();
+        int x, y, width, height;
+        it.get_text_bounds(16, 25, title, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
+        if (width <= 150) {
+          it.print(16, 25, id(weather_font), muted, TextAlign::TOP_LEFT, title);
+        } else {
+          char shortened[64];
+          size_t end = std::min(location.size(), sizeof(shortened) - 4);
+          for (;;) {
+            while (end > 0 && (static_cast<uint8_t>(title[end]) & 0xC0) == 0x80)
+              --end;
+            snprintf(shortened, sizeof(shortened), "%.*s...", int(end), title);
+            it.get_text_bounds(16, 25, shortened, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
+            if (width <= 150 || end == 0)
+              break;
+            --end;
+          }
+          it.print(16, 25, id(weather_font), muted, TextAlign::TOP_LEFT, shortened);
+        }
+        it.print(226, 12, id(weather_icon_font), &weather == &unknown ? muted : accent, TextAlign::TOP_RIGHT, weather.icon);
+        const float temperature = in_celsius(id(outdoor_temperature).state);
+        if (std::isfinite(temperature))
+          it.printf(120, 76, id(temperature_font), white, TextAlign::TOP_CENTER, "%.0f°C", temperature);
+        else
+          it.print(120, 76, id(temperature_font), white, TextAlign::TOP_CENTER, "--");
+        it.print(120, 155, id(weather_font), accent, TextAlign::TOP_CENTER, weather.label);
+        const float humidity = id(outdoor_humidity).state;
+        if (std::isfinite(humidity))
+          it.printf(120, 195, id(weather_font), muted, TextAlign::TOP_CENTER, "Humedad %.0f %%", humidity);
+        return;
+      }
+
+      it.print(120, 16, id(weather_font), white, TextAlign::TOP_CENTER, "Próximos 2 días");
+      auto day = id(home_time).now();
+      if (!day.is_valid()) {
+        it.print(120, 110, id(weather_font), muted, TextAlign::TOP_CENTER, "Sin previsión");
+        return;
+      }
+
+      const auto &dates = id(forecast_dates);
+      const auto &conditions_by_day = id(forecast_conditions);
+      const auto &temperatures = id(forecast_temperatures);
+      static constexpr const char *weekdays[] = {"Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"};
+      it.vertical_line(120, 59, 152, Color(55, 76, 94));
+      for (int column = 0; column < 2; ++column) {
+        day.increment_day();
+        const int x = column == 0 ? 60 : 180;
+        const uint32_t date = day.year * 10000u + day.month * 100u + day.day_of_month;
+        const auto found = std::find(dates.begin(), dates.end(), date);
+        const bool available = found != dates.end();
+        const size_t i = found - dates.begin();
+        const auto &weather = available ? lookup(conditions_by_day[i].data()) : unknown;
+        const float high = available ? in_celsius(temperatures[i][0]) : NAN;
+        const float low = available ? in_celsius(temperatures[i][1]) : NAN;
+        it.printf(x, 60, id(weather_font), muted, TextAlign::TOP_CENTER, "%s %u",
+                  weekdays[day.day_of_week - 1], unsigned(day.day_of_month));
+        it.print(x, 90, id(weather_icon_font), &weather == &unknown ? muted : accent, TextAlign::TOP_CENTER, weather.icon);
+        if (std::isfinite(high))
+          it.printf(x, 149, id(weather_font), white, TextAlign::TOP_CENTER, "Máx %.0f°", high);
+        else
+          it.print(x, 149, id(weather_font), muted, TextAlign::TOP_CENTER, "Máx --");
+        if (std::isfinite(low))
+          it.printf(x, 181, id(weather_font), muted, TextAlign::TOP_CENTER, "Mín %.0f°", low);
+        else
+          it.print(x, 181, id(weather_font), muted, TextAlign::TOP_CENTER, "Mín --");
+      }
