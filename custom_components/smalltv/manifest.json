@@ -1,0 +1,12 @@
+{
+  "domain": "smalltv",
+  "name": "GeekMagic Ultra SmallTV",
+  "codeowners": ["@linuxct"],
+  "config_flow": true,
+  "dependencies": ["automation"],
+  "documentation": "https://github.com/linuxct/esp8266-geekmagic-ultra-minitv-esphome#readme",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/linuxct/esp8266-geekmagic-ultra-minitv-esphome/issues",
+  "version": "0.1.0"
+}

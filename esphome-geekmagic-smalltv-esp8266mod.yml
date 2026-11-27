@@ -5,14 +5,20 @@ substitutions:
 esphome:
   name: geek-magic-ultra
   friendly_name: GeekMagic SmallTV
+  includes:
+    - smalltv_data_cards.h
   on_boot:
     priority: -100
     then:
       - lambda: |-
           const auto enabled = id(enabled_screens);
-          id(current_enabled).publish_state(enabled & 0b001);
-          id(clock_enabled).publish_state(enabled & 0b010);
-          id(forecast_enabled).publish_state(enabled & 0b100);
+          id(current_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::CURRENT));
+          id(clock_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::CLOCK));
+          id(forecast_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::FORECAST));
+          id(outdoor_air_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::OUTDOOR_AIR));
+          id(data_1_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::DATA_1));
+          id(data_2_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::DATA_2));
+          id(data_3_enabled).publish_state(enabled & smalltv::enable_bit(smalltv::DATA_3));
 
 esp8266:
   board: esp12e
@@ -45,6 +51,28 @@ api:
   reboot_timeout: 0s
   encryption:
     key: !secret api_encryption_key
+  actions:
+    - action: set_data_card
+      variables:
+        slot: int
+        weather_group: bool
+        title: string
+        subtitle: string
+        label_1: string
+        value_1: string
+        label_2: string
+        value_2: string
+        label_3: string
+        value_3: string
+      then:
+        - lambda: |-
+            if (slot < 0 || slot >= smalltv::DATA_CARD_COUNT)
+              return;
+            const auto view = [](StringRef value) {
+              return value.empty() ? std::string_view{} : std::string_view(value.c_str(), value.size());
+            };
+            smalltv::cards[slot].update(millis(), weather_group, view(title), view(subtitle),
+                {view(label_1), view(label_2), view(label_3)}, {view(value_1), view(value_2), view(value_3)});
 
 ota:
   - platform: esphome
@@ -64,7 +92,7 @@ time:
           - script.execute: refresh_forecast
 
 globals:
-  # One flash preference for all three switches; field order is weather, clock, forecast.
+  # The three original screens are on by default. Optional data screens start off.
   - id: enabled_screens
     type: uint32_t
     restore_value: true
@@ -144,27 +172,53 @@ switch:
     optimistic: true
     restore_mode: DISABLED
     on_state:
-      - lambda: |-
-          id(enabled_screens) = x ? id(enabled_screens) | 0b001u : id(enabled_screens) & ~0b001u;
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::CURRENT, x);
   - platform: template
     id: clock_enabled
     name: Clock Screen
     optimistic: true
     restore_mode: DISABLED
     on_state:
-      - lambda: |-
-          id(enabled_screens) = x ? id(enabled_screens) | 0b010u : id(enabled_screens) & ~0b010u;
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::CLOCK, x);
   - platform: template
     id: forecast_enabled
     name: Forecast Screen
     optimistic: true
     restore_mode: DISABLED
     on_state:
-      - lambda: |-
-          id(enabled_screens) = x ? id(enabled_screens) | 0b100u : id(enabled_screens) & ~0b100u;
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::FORECAST, x);
+  - platform: template
+    id: outdoor_air_enabled
+    name: Outdoor Air Screen
+    optimistic: true
+    restore_mode: DISABLED
+    on_state:
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::OUTDOOR_AIR, x);
+  - platform: template
+    id: data_1_enabled
+    name: Data Card 1 Screen
+    optimistic: true
+    restore_mode: DISABLED
+    on_state:
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::DATA_1, x);
+  - platform: template
+    id: data_2_enabled
+    name: Data Card 2 Screen
+    optimistic: true
+    restore_mode: DISABLED
+    on_state:
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::DATA_2, x);
+  - platform: template
+    id: data_3_enabled
+    name: Data Card 3 Screen
+    optimistic: true
+    restore_mode: DISABLED
+    on_state:
+      - lambda: smalltv::set_screen_enabled(id(enabled_screens), smalltv::DATA_3, x);
 
 number:
-  - platform: template
+  - &screen_duration
+    platform: template
     id: current_duration
     name: Current Weather Duration
     unit_of_measurement: s
@@ -175,52 +229,65 @@ number:
     optimistic: true
     restore_value: true
     initial_value: 7
-  - platform: template
+  - <<: *screen_duration
     id: clock_duration
     name: Clock Duration
-    unit_of_measurement: s
-    mode: box
-    min_value: 1
-    max_value: 120
-    step: 1
-    optimistic: true
-    restore_value: true
-    initial_value: 7
-  - platform: template
+  - <<: *screen_duration
     id: forecast_duration
     name: Forecast Duration
-    unit_of_measurement: s
-    mode: box
-    min_value: 1
-    max_value: 120
-    step: 1
-    optimistic: true
-    restore_value: true
-    initial_value: 7
+  - <<: *screen_duration
+    id: outdoor_air_duration
+    name: Outdoor Air Duration
+  - <<: *screen_duration
+    id: data_1_duration
+    name: Data Card 1 Duration
+  - <<: *screen_duration
+    id: data_2_duration
+    name: Data Card 2 Duration
+  - <<: *screen_duration
+    id: data_3_duration
+    name: Data Card 3 Duration
 
 interval:
   - interval: 200ms
     then:
       - lambda: |-
-          // Rotation order also defines the screen indices used by the display writer.
-          const bool enabled[] = {id(current_enabled).state, id(forecast_enabled).state, id(clock_enabled).state};
-          const float duration[] = {id(current_duration).state, id(forecast_duration).state, id(clock_duration).state};
-          constexpr int count = sizeof(enabled) / sizeof(enabled[0]);
+          using namespace smalltv;
+          bool enabled[SCREEN_COUNT] = {
+            id(current_enabled).state, id(forecast_enabled).state, id(outdoor_air_enabled).state,
+            id(clock_enabled).state, id(data_1_enabled).state, id(data_2_enabled).state, id(data_3_enabled).state
+          };
+          const float duration[SCREEN_COUNT] = {
+            id(current_duration).state, id(forecast_duration).state, id(outdoor_air_duration).state,
+            id(clock_duration).state, id(data_1_duration).state, id(data_2_duration).state, id(data_3_duration).state
+          };
           static uint32_t since = 0;
           static uint32_t time_stamp = 0;
           static bool first_frame = true;
           static bool current_was_enabled = false;
+          static uint8_t previous_groups = 0;
           const uint32_t now = millis();
+          uint8_t groups = 0;
+          for (const Screen screen : {OUTDOOR_AIR, DATA_1, DATA_2, DATA_3}) {
+            const int slot = card_slot(screen);
+            auto &card = cards[slot];
+            enabled[screen] = card.fresh(now) && enabled[screen];
+            if (slot != 0 && enabled[screen] && card.weather_group)
+              groups |= 1u << slot;
+          }
+          const bool regrouped = groups != previous_groups;
+          previous_groups = groups;
           const int active = id(active_screen);
           int next = active;
-          if (enabled[0] && !current_was_enabled) {
-            // Starting or re-enabling current weather puts it ahead of the next forecast.
-            next = 0;
-            since = now;
-          } else if (active < 0 || !enabled[active] || now - since >= duration[active] * 1000) {
-            next = -1;
-            for (int step = 1; step <= count; ++step) {
-              const int candidate = (active + step) % count;
+          // Restart at the first enabled screen when current weather returns or cards regroup.
+          const bool restart = regrouped || (enabled[CURRENT] && !current_was_enabled);
+          if (active < 0 || restart || !enabled[active] || now - since >= duration[active] * 1000) {
+            next = NONE;
+            const auto order = rotation_order(groups);
+            const int start = (restart || active < 0) ? 0
+                : std::find(order.begin(), order.end(), active) - order.begin() + 1;
+            for (int step = 0; step < SCREEN_COUNT; ++step) {
+              const int candidate = order[(start + step) % SCREEN_COUNT];
               if (enabled[candidate]) {
                 next = candidate;
                 break;
@@ -228,26 +295,29 @@ interval:
             }
             since = now;
           }
-          current_was_enabled = enabled[0];
+          current_was_enabled = enabled[CURRENT];
 
           bool redraw = first_frame || next != active;
           first_frame = false;
           id(active_screen) = next;
-          if (next == 0) {
+          if (next == CURRENT) {
             redraw |= id(current_dirty);
             id(current_dirty) = false;
-          } else if (next == 1 || next == 2) {
+          } else if (next == FORECAST || next == CLOCK) {
             const auto local = id(home_time).now();
             // Clock redraws at minute boundaries; forecast redraws when the local date changes.
-            const uint32_t stamp = !local.is_valid() ? 0 : next == 2
+            const uint32_t stamp = !local.is_valid() ? 0 : next == CLOCK
                 ? local.day_of_year * 1440 + local.hour * 60 + local.minute
                 : local.day_of_year;
             redraw |= stamp != time_stamp;
             time_stamp = stamp;
-            if (next == 1) {
+            if (next == FORECAST) {
               redraw |= id(forecast_dirty);
               id(forecast_dirty) = false;
             }
+          } else if (const int slot = card_slot(next); slot >= 0) {
+            redraw |= cards[slot].dirty;
+            cards[slot].dirty = false;
           }
           if (redraw)
             id(disp).update();
@@ -334,6 +404,7 @@ font:
     size: 23
     glyphsets: [GF_Latin_Core]
     ignore_missing_glyphs: true
+    glyphs: "µ²³"
   - file: "gfonts://Roboto"
     id: clock_font
     size: 90
@@ -387,11 +458,15 @@ display:
       const int screen = id(active_screen);
       if (screen < 0)
         return;
+      if (const int slot = smalltv::card_slot(screen); slot >= 0) {
+        smalltv::draw_card(it, id(weather_font), smalltv::cards[slot]);
+        return;
+      }
 
       const Color accent(80, 220, 255);
       const Color muted(160, 185, 205);
       const Color white = Color::WHITE;
-      if (screen == 2) {
+      if (screen == smalltv::CLOCK) {
         constexpr int time_top = 54;
         constexpr int date_top = 148;
         const auto time = id(home_time).now();
@@ -447,7 +522,7 @@ display:
         return unknown;
       };
 
-      if (screen == 0) {
+      if (screen == smalltv::CURRENT) {
         constexpr int location_x = 24;
         constexpr int location_top = 25;
         constexpr int location_width = 134;

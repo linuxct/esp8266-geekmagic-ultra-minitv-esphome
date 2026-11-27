@@ -1,0 +1,112 @@
+# National ICA source: MITECO (CC BY 4.0), provisional and unvalidated.
+# https://ica.miteco.es/datos/ica-ultima-hora.csv
+# Regional reference: https://sinqlair.carm.es/calidadaire/ (Murcia dashboard).
+input_text:
+  smalltv_miteco_station:
+    name: SmallTV MITECO station code
+    max: 8
+    pattern: '^(?:[1-9][0-9]{0,7})?$'
+    # Leave empty for San Basilio (30030007); no initial value, so HA restores edits.
+
+command_line:
+  - sensor:
+      name: SmallTV MITECO ICA
+      unique_id: smalltv_miteco_ica
+      scan_interval: 600
+      command_timeout: 15
+      # Render a validated ASCII integer or literal 0, never the unchecked helper text.
+      command: >-
+        python3 /config/scripts/smalltv_miteco_ica.py
+        {% set station = states('input_text.smalltv_miteco_station') | trim %}
+        {{ 30030007 if station in ['', 'unknown'] else
+           (station | int(0) if station | regex_match('^[1-9][0-9]{0,7}$') else 0) }}
+      value_template: "{{ value_json.category | default('No data') }}"
+      json_attributes:
+        - station_code
+        - station_name
+        - pollutant
+        - partial
+        - observed_at
+        - valid_until
+        - status
+        - source
+        - attribution
+        - license
+        - provisional
+
+automation:
+  - id: smalltv_refresh_miteco_station
+    alias: SmallTV refresh changed ICA station
+    # A station selected during a running poll still gets an immediate refresh.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: &smalltv_station input_text.smalltv_miteco_station
+        to: null
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: &smalltv_ica sensor.smalltv_miteco_ica
+
+  - id: smalltv_send_outdoor_air
+    alias: SmallTV send outdoor air card
+    mode: restart
+    variables:
+      ica_entity: *smalltv_ica
+      station_entity: *smalltv_station
+      weather_entity: &smalltv_weather weather.forecast_home  # Change the weather source here.
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: state
+        entity_id:
+          - *smalltv_ica
+          - *smalltv_station
+          - *smalltv_weather
+    actions:
+      - variables:
+          now_ts: "{{ as_timestamp(now()) }}"
+          category: "{{ states(ica_entity) | int(0) }}"
+          partial: "{{ state_attr(ica_entity, 'partial') is true }}"
+      - variables:
+          ica_fresh: >-
+            {% set station = states(station_entity) | trim %}
+            {% set expected = 30030007 if station in ['', 'unknown'] else
+              (station | int(0) if station | regex_match('^[1-9][0-9]{0,7}$') else 0) %}
+            {{ 1 <= category <= 6 and expected > 0
+               and state_attr(ica_entity, 'station_code') == expected
+               and as_timestamp(state_attr(ica_entity, 'observed_at'), 0) <= now_ts
+               < as_timestamp(state_attr(ica_entity, 'valid_until'), 0) }}
+          weather_fresh: >-
+            {{ has_value(weather_entity) and 0 <= now_ts
+               - as_timestamp(states[weather_entity].last_reported, 0) < 7200 }}
+      - action: esphome.geek_magic_ultra_set_data_card  # Retarget this action for another node.
+        data:
+          slot: 0
+          weather_group: true
+          title: Aire exterior
+          subtitle: "{{ state_attr(ica_entity, 'station_name') | title if ica_fresh else 'MITECO' }}"
+          label_1: "{{ 'ICA*' if ica_fresh and partial else 'ICA' }}"
+          value_1: >-
+            {{ category ~ '/6 ' ~ state_attr(ica_entity, 'pollutant') if ica_fresh else 'Sin datos' }}
+          label_2: Viento
+          value_2: >-
+            {% set speed = state_attr(weather_entity, 'wind_speed') if weather_fresh else none %}
+            {% set unit = state_attr(weather_entity, 'wind_speed_unit') %}
+            {% if is_number(speed) and speed | float >= 0 and unit %}
+              {% set speed = speed | float %}
+              {{ '%g' | format(speed | round(0 if speed >= 10 else 1)) }} {{ unit }}
+            {% else %}Sin datos{% endif %}
+          label_3: Presión
+          value_3: >-
+            {% set pressure = state_attr(weather_entity, 'pressure') if weather_fresh else none %}
+            {% set unit = state_attr(weather_entity, 'pressure_unit') %}
+            {% if is_number(pressure) and pressure | float > 0 and unit %}
+              {% set pressure = pressure | float %}
+              {% set digits = 0 if unit in ['hPa', 'mbar', 'mmHg', 'Pa'] else (2 if pressure < 5 else 1) %}
+              {{ '%g' | format(pressure | round(digits)) }} {{ unit }}
+            {% else %}Sin datos{% endif %}

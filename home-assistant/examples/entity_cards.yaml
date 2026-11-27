@@ -1,0 +1,55 @@
+# Install the blueprint at /config/blueprints/automation/smalltv/entity_card.yaml.
+# Append these list entries to automations.yaml, or recreate them in the UI.
+# Adapt the entity IDs and, if needed, set device_action to your SmallTV action.
+# Reload automations and enable the corresponding card screens on the SmallTV.
+- id: smalltv_office_climate
+  alias: SmallTV - Office climate
+  use_blueprint:
+    path: smalltv/entity_card.yaml
+    input:
+      card_slot: "1"
+      card_title: Office climate
+      row_1_entity: [sensor.office_bthome_sensor_f9b0_temperature]
+      row_1_label: Temp
+      row_2_entity: [sensor.office_bthome_sensor_f9b0_humidity]
+      row_2_label: Humidity
+      row_2_decimals: 0
+      row_3_entity: [sensor.office_iotorero_co2_sensor_office_co2]
+      row_3_label: CO2
+      row_3_decimals: 0
+
+- id: smalltv_midea_hvac
+  alias: SmallTV - Midea HVAC
+  use_blueprint:
+    path: smalltv/entity_card.yaml
+    input:
+      card_slot: "2"
+      card_title: Midea HVAC
+      row_1_entity: [climate.153931629647717_climate]
+      row_1_label: Mode
+      row_2_entity: [climate.153931629647717_climate]
+      row_2_label: Setpoint
+      row_2_attribute: temperature
+      row_2_unit: "°C"
+      row_3_entity: [climate.153931629647717_climate]
+      row_3_label: Room
+      row_3_attribute: current_temperature
+      row_3_unit: "°C"
+
+- id: smalltv_xiaomi_purifier
+  alias: SmallTV - Xiaomi purifier
+  use_blueprint:
+    path: smalltv/entity_card.yaml
+    input:
+      card_slot: "3"
+      card_title: Air purifier
+      card_subtitle: Xiaomi 4 Pro
+      row_1_entity: [fan.xiaomi_smart_air_purifier_4_pro_fan]
+      row_1_label: Power
+      row_2_entity: [sensor.xiaomi_smart_air_purifier_4_pro_pm2_5_density]
+      row_2_label: PM2.5
+      row_2_decimals: 0
+      # This is the purifier's own reported average, not the national ICA.
+      row_3_entity: [sensor.xiaomi_smart_air_purifier_4_pro_average_aqi]
+      row_3_label: Dev AQI
+      row_3_decimals: 0

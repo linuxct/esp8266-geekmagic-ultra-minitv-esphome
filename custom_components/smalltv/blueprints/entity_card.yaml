@@ -1,0 +1,245 @@
+blueprint:
+  name: SmallTV entity card
+  description: >-
+    Show up to three Home Assistant values on a SmallTV. Use one automation per
+    device and slot. To show a row, pick one entity and enter a short label;
+    only the first selection in each picker is displayed. A blank attribute
+    uses the entity state. Unavailable values show `--`; lists and maps show
+    counts instead of their contents. Enable the corresponding card screen
+    on the SmallTV after setup.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    device_action:
+      name: SmallTV action
+      description: Use the Set Data Card action name for your ESPHome device.
+      default: esphome.geek_magic_ultra_set_data_card
+      selector:
+        text:
+    card_slot:
+      name: Card slot
+      description: Use a different slot for each card on this device. Slot 0 is reserved for outdoor data.
+      default: "1"
+      selector:
+        select:
+          options: ["1", "2", "3"]
+    group_with_weather:
+      name: Group with weather screens
+      description: Keep this card near the weather screens. Cards using a weather entity are grouped automatically.
+      default: false
+      selector:
+        boolean:
+    card_title:
+      name: Title
+      description: A short heading for the display.
+      selector:
+        text:
+    card_subtitle:
+      name: Subtitle
+      default: ""
+      selector:
+        text:
+    row_1:
+      name: Row 1
+      input:
+        row_1_entity:
+          name: Entity
+          default: []
+          selector:
+            entity:
+              multiple: true
+        row_1_label:
+          name: Short label
+          default: ""
+          selector:
+            text:
+        row_1_attribute:
+          name: Attribute (optional)
+          description: Enter the exact attribute key from Developer Tools → States, or leave blank for the state.
+          default: ""
+          selector:
+            text:
+        row_1_unit:
+          name: Numeric unit override (optional)
+          description: Replaces the display unit without converting the number. Blank uses the state unit, if any, and no unit for attributes.
+          default: ""
+          selector:
+            text:
+        row_1_decimals:
+          name: Maximum decimal places
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 1
+    row_2:
+      name: Row 2
+      collapsed: true
+      input:
+        row_2_entity:
+          name: Entity
+          default: []
+          selector:
+            entity:
+              multiple: true
+        row_2_label:
+          name: Short label
+          default: ""
+          selector:
+            text:
+        row_2_attribute:
+          name: Attribute (optional)
+          description: Enter the exact attribute key from Developer Tools → States, or leave blank for the state.
+          default: ""
+          selector:
+            text:
+        row_2_unit:
+          name: Numeric unit override (optional)
+          description: Replaces the display unit without converting the number. Blank uses the state unit, if any, and no unit for attributes.
+          default: ""
+          selector:
+            text:
+        row_2_decimals:
+          name: Maximum decimal places
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 1
+    row_3:
+      name: Row 3
+      collapsed: true
+      input:
+        row_3_entity:
+          name: Entity
+          default: []
+          selector:
+            entity:
+              multiple: true
+        row_3_label:
+          name: Short label
+          default: ""
+          selector:
+            text:
+        row_3_attribute:
+          name: Attribute (optional)
+          description: Enter the exact attribute key from Developer Tools → States, or leave blank for the state.
+          default: ""
+          selector:
+            text:
+        row_3_unit:
+          name: Numeric unit override (optional)
+          description: Replaces the display unit without converting the number. Blank uses the state unit, if any, and no unit for attributes.
+          default: ""
+          selector:
+            text:
+        row_3_decimals:
+          name: Maximum decimal places
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 1
+
+mode: restart
+
+triggers:
+  # An empty list watches nothing. Without from/to filters, state triggers
+  # also fire when only an attribute changes.
+  - trigger: state
+    entity_id: !input row_1_entity
+  - trigger: state
+    entity_id: !input row_2_entity
+  - trigger: state
+    entity_id: !input row_3_entity
+  - trigger: homeassistant
+    event: start
+  # Refresh unchanged values before the firmware expires the card.
+  - trigger: time_pattern
+    minutes: "/1"
+
+variables:
+  slot: !input card_slot
+  title: !input card_title
+  subtitle: !input card_subtitle
+  group_with_weather: !input group_with_weather
+  rows:
+    - entity: !input row_1_entity
+      label: !input row_1_label
+      attribute: !input row_1_attribute
+      unit: !input row_1_unit
+      decimals: !input row_1_decimals
+    - entity: !input row_2_entity
+      label: !input row_2_label
+      attribute: !input row_2_attribute
+      unit: !input row_2_unit
+      decimals: !input row_2_decimals
+    - entity: !input row_3_entity
+      label: !input row_3_label
+      attribute: !input row_3_attribute
+      unit: !input row_3_unit
+      decimals: !input row_3_decimals
+
+actions:
+  # Also protect the outdoor slot if someone bypasses the UI selector in YAML.
+  - condition: template
+    value_template: "{{ slot | string in ['1', '2', '3'] }}"
+  - action: !input device_action
+    # Render one dictionary so a unitless 0 stays a string in the action data.
+    data: >-
+      {%- set card = namespace(rows=[], weather_group=group_with_weather) -%}
+      {%- for row in rows -%}
+        {%- set entity = row.entity | first | default('') -%}
+        {%- set card.weather_group = card.weather_group or entity.startswith('weather.') -%}
+        {%- set label = row.label | trim if entity else '' -%}
+        {%- set value = '--' if label else '' -%}
+        {%- if label -%}
+          {%- set attribute = row.attribute | trim -%}
+          {%- set state = states(entity) -%}
+          {%- if state not in ['unknown', 'unavailable'] -%}
+            {%- set raw = state_attr(entity, attribute) if attribute else state -%}
+            {%- if raw is boolean -%}
+              {%- set value = 'On' if raw else 'Off' -%}
+            {%- elif is_number(raw) -%}
+              {%- set number = raw | float -%}
+              {%- if number | abs >= 1000000 -%}
+                {%- set value = '%.4g' | format(number) -%}
+              {%- else -%}
+                {%- set number = number | round(row.decimals | int) -%}
+                {%- set value = (number | int if number == (number | int) else number) | string -%}
+              {%- endif -%}
+              {%- set unit = row.unit | trim -%}
+              {%- if not unit and not attribute -%}
+                {%- set unit = state_attr(entity, 'unit_of_measurement') | default('', true) | trim -%}
+              {%- endif -%}
+              {%- if unit -%}
+                {%- set value = value ~ ('' if unit[0] in ['%', '°'] else ' ') ~ unit -%}
+              {%- endif -%}
+            {%- elif raw is mapping -%}
+              {%- set count = raw | count -%}
+              {%- set value = count ~ (' key' if count == 1 else ' keys') -%}
+            {%- elif raw is sequence and raw is not string -%}
+              {%- set count = raw | count -%}
+              {%- set value = count ~ (' item' if count == 1 else ' items') -%}
+            {%- elif raw is iterable and raw is not string -%}
+              {%- set value = 'Collection' -%}
+            {%- elif raw is not none and raw is not number -%}
+              {%- set text = (raw | string).split() | join(' ') -%}
+              {%- if text and text | lower not in ['unknown', 'unavailable'] -%}
+                {%- set value = text -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- set value = value | replace('μ', 'µ') | truncate(24, true, '...', 0) -%}
+        {%- set card.rows = card.rows + [(label, value)] -%}
+      {%- endfor -%}
+      {{ dict(slot=slot | int, title=title | trim, subtitle=subtitle | trim,
+              weather_group=card.weather_group,
+              label_1=card.rows[0][0], value_1=card.rows[0][1],
+              label_2=card.rows[1][0], value_2=card.rows[1][1],
+              label_3=card.rows[2][0], value_3=card.rows[2][1]) }}

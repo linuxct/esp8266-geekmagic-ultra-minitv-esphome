@@ -1,0 +1,43 @@
+{
+  "title": "GeekMagic Ultra SmallTV",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up a SmallTV",
+        "description": "The SmallTV entity card blueprint is installed automatically. To also send outdoor air data to the display, select a weather entity.",
+        "data": {
+          "device_action": "ESPHome Set Data Card action",
+          "weather_entity": "Weather entity (optional)",
+          "station_code": "MITECO station code"
+        },
+        "data_description": {
+          "device_action": "Find the action for your SmallTV under Developer Tools → Actions.",
+          "weather_entity": "Leave blank to turn off the outdoor feed. A weather entity is required to use it.",
+          "station_code": "Used only for the outdoor feed. Leave blank to use San Basilio, Murcia (30030007)."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure the SmallTV",
+        "description": "Existing entity-card automations keep the action chosen in their own settings.",
+        "data": {
+          "device_action": "ESPHome Set Data Card action",
+          "weather_entity": "Weather entity (optional)",
+          "station_code": "MITECO station code"
+        },
+        "data_description": {
+          "device_action": "Find the action for your SmallTV under Developer Tools → Actions.",
+          "weather_entity": "Clear the selection to turn off the outdoor feed. A weather entity is required to use it.",
+          "station_code": "Used only for the outdoor feed. Leave blank to use San Basilio, Murcia (30030007)."
+        }
+      }
+    },
+    "error": {
+      "invalid_device_action": "Enter a valid ESPHome action name, such as esphome.geek_magic_ultra_set_data_card.",
+      "invalid_weather_entity": "Select a weather entity or leave the field blank.",
+      "invalid_station_code": "Enter a station code with 1–8 digits and no leading zero, or leave it blank for San Basilio."
+    },
+    "abort": {
+      "already_configured": "This ESPHome action is already configured in SmallTV."
+    }
+  }
+}
