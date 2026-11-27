@@ -202,16 +202,22 @@ interval:
   - interval: 200ms
     then:
       - lambda: |-
-          const bool enabled[] = {id(current_enabled).state, id(clock_enabled).state, id(forecast_enabled).state};
-          const float duration[] = {id(current_duration).state, id(clock_duration).state, id(forecast_duration).state};
+          // Rotation order also defines the screen indices used by the display writer.
+          const bool enabled[] = {id(current_enabled).state, id(forecast_enabled).state, id(clock_enabled).state};
+          const float duration[] = {id(current_duration).state, id(forecast_duration).state, id(clock_duration).state};
           constexpr int count = sizeof(enabled) / sizeof(enabled[0]);
           static uint32_t since = 0;
-          static uint32_t clock_stamp = 0;
+          static uint32_t time_stamp = 0;
           static bool first_frame = true;
+          static bool current_was_enabled = false;
           const uint32_t now = millis();
           const int active = id(active_screen);
           int next = active;
-          if (active < 0 || !enabled[active] || now - since >= duration[active] * 1000) {
+          if (enabled[0] && !current_was_enabled) {
+            // Starting or re-enabling current weather puts it ahead of the next forecast.
+            next = 0;
+            since = now;
+          } else if (active < 0 || !enabled[active] || now - since >= duration[active] * 1000) {
             next = -1;
             for (int step = 1; step <= count; ++step) {
               const int candidate = (active + step) % count;
@@ -222,6 +228,7 @@ interval:
             }
             since = now;
           }
+          current_was_enabled = enabled[0];
 
           bool redraw = first_frame || next != active;
           first_frame = false;
@@ -232,12 +239,12 @@ interval:
           } else if (next == 1 || next == 2) {
             const auto local = id(home_time).now();
             // Clock redraws at minute boundaries; forecast redraws when the local date changes.
-            const uint32_t stamp = !local.is_valid() ? 0 : next == 1
+            const uint32_t stamp = !local.is_valid() ? 0 : next == 2
                 ? local.day_of_year * 1440 + local.hour * 60 + local.minute
                 : local.day_of_year;
-            redraw |= stamp != clock_stamp;
-            clock_stamp = stamp;
-            if (next == 2) {
+            redraw |= stamp != time_stamp;
+            time_stamp = stamp;
+            if (next == 1) {
               redraw |= id(forecast_dirty);
               id(forecast_dirty) = false;
             }
@@ -384,7 +391,7 @@ display:
       const Color accent(80, 220, 255);
       const Color muted(160, 185, 205);
       const Color white = Color::WHITE;
-      if (screen == 1) {
+      if (screen == 2) {
         constexpr int time_top = 54;
         constexpr int date_top = 148;
         const auto time = id(home_time).now();

@@ -1,6 +1,6 @@
 # GeekMagic Ultra SmallTV · ESPHome
 
-ESPHome firmware for the ESP8266 GeekMagic Ultra with a 240×240 ST7789 display. The display rotates through current weather, a 24-hour clock, and the next two local calendar days of weather. Each screen has an on/off switch and a 1–120 second duration in both the device web panel and Home Assistant. Defaults: all on, seven seconds each. Settings survive reboot; disabling all three blanks the display.
+ESPHome firmware for the ESP8266 GeekMagic Ultra with a 240×240 ST7789 display. Rotation order: **Current Weather → Two-Day Forecast → 24-Hour Clock**. Disabled screens are skipped; re-enabling Current Weather starts the rotation there. Each screen has an on/off switch and a 1–120 second duration in both the device web panel and Home Assistant. Defaults: all on, seven seconds each. Settings survive reboot; disabling all three blanks the display.
 
 ## Setup
 
