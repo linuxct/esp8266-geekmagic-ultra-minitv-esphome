@@ -5,6 +5,14 @@ substitutions:
 esphome:
   name: geek-magic-ultra
   friendly_name: GeekMagic SmallTV
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          const auto enabled = id(enabled_screens);
+          id(current_enabled).publish_state(enabled & 0b001);
+          id(clock_enabled).publish_state(enabled & 0b010);
+          id(forecast_enabled).publish_state(enabled & 0b100);
 
 esp8266:
   board: esp12e
@@ -56,6 +64,12 @@ time:
           - script.execute: refresh_forecast
 
 globals:
+  # One flash preference for all three switches; field order is weather, clock, forecast.
+  - id: enabled_screens
+    type: uint32_t
+    restore_value: true
+    storage: flash
+    initial_value: '0b111'
   - id: active_screen
     type: int8_t
     initial_value: '-1'
@@ -128,17 +142,26 @@ switch:
     id: current_enabled
     name: Current Weather Screen
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
+    restore_mode: DISABLED
+    on_state:
+      - lambda: |-
+          id(enabled_screens) = x ? id(enabled_screens) | 0b001u : id(enabled_screens) & ~0b001u;
   - platform: template
     id: clock_enabled
     name: Clock Screen
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
+    restore_mode: DISABLED
+    on_state:
+      - lambda: |-
+          id(enabled_screens) = x ? id(enabled_screens) | 0b010u : id(enabled_screens) & ~0b010u;
   - platform: template
     id: forecast_enabled
     name: Forecast Screen
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
+    restore_mode: DISABLED
+    on_state:
+      - lambda: |-
+          id(enabled_screens) = x ? id(enabled_screens) | 0b100u : id(enabled_screens) & ~0b100u;
 
 number:
   - platform: template
@@ -362,18 +385,20 @@ display:
       const Color muted(160, 185, 205);
       const Color white = Color::WHITE;
       if (screen == 1) {
+        constexpr int time_top = 54;
+        constexpr int date_top = 148;
         const auto time = id(home_time).now();
         if (!time.is_valid()) {
-          it.print(120, 70, id(clock_font), white, TextAlign::TOP_CENTER, "--:--");
-          it.print(120, 164, id(weather_font), muted, TextAlign::TOP_CENTER, "Esperando hora");
+          it.print(120, time_top, id(clock_font), white, TextAlign::TOP_CENTER, "--:--");
+          it.print(120, date_top, id(weather_font), muted, TextAlign::TOP_CENTER, "Esperando hora");
           return;
         }
         static constexpr const char *weekdays[] = {
           "Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"
         };
-        it.printf(120, 70, id(clock_font), white, TextAlign::TOP_CENTER, "%02u:%02u",
+        it.printf(120, time_top, id(clock_font), white, TextAlign::TOP_CENTER, "%02u:%02u",
                   unsigned(time.hour), unsigned(time.minute));
-        it.printf(120, 164, id(weather_font), muted, TextAlign::TOP_CENTER, "%s %02u/%02u",
+        it.printf(120, date_top, id(weather_font), muted, TextAlign::TOP_CENTER, "%s %02u/%02u",
                   weekdays[time.day_of_week - 1], unsigned(time.day_of_month), unsigned(time.month));
         return;
       }
@@ -416,14 +441,18 @@ display:
       };
 
       if (screen == 0) {
+        constexpr int location_x = 24;
+        constexpr int location_top = 25;
+        constexpr int location_width = 134;
+        constexpr int icon_right = 218;
         const auto &location = id(weather_location).state;
         const auto &weather = lookup(id(weather_condition).state);
         const char *title = location.empty() || location == "unknown" || location == "unavailable"
             ? "Tiempo" : location.c_str();
         int x, y, width, height;
-        it.get_text_bounds(16, 25, title, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
-        if (width <= 150) {
-          it.print(16, 25, id(weather_font), muted, TextAlign::TOP_LEFT, title);
+        it.get_text_bounds(location_x, location_top, title, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
+        if (width <= location_width) {
+          it.print(location_x, location_top, id(weather_font), muted, TextAlign::TOP_LEFT, title);
         } else {
           char shortened[64];
           size_t end = std::min(location.size(), sizeof(shortened) - 4);
@@ -431,14 +460,14 @@ display:
             while (end > 0 && (static_cast<uint8_t>(title[end]) & 0xC0) == 0x80)
               --end;
             snprintf(shortened, sizeof(shortened), "%.*s...", int(end), title);
-            it.get_text_bounds(16, 25, shortened, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
-            if (width <= 150 || end == 0)
+            it.get_text_bounds(location_x, location_top, shortened, id(weather_font), TextAlign::TOP_LEFT, &x, &y, &width, &height);
+            if (width <= location_width || end == 0)
               break;
             --end;
           }
-          it.print(16, 25, id(weather_font), muted, TextAlign::TOP_LEFT, shortened);
+          it.print(location_x, location_top, id(weather_font), muted, TextAlign::TOP_LEFT, shortened);
         }
-        it.print(226, 12, id(weather_icon_font), &weather == &unknown ? muted : accent, TextAlign::TOP_RIGHT, weather.icon);
+        it.print(icon_right, 12, id(weather_icon_font), &weather == &unknown ? muted : accent, TextAlign::TOP_RIGHT, weather.icon);
         const float temperature = in_celsius(id(outdoor_temperature).state);
         if (std::isfinite(temperature))
           it.printf(120, 76, id(temperature_font), white, TextAlign::TOP_CENTER, "%.0f°C", temperature);
